@@ -2169,6 +2169,172 @@ if (document.readyState === 'loading') {
   window.assignStableCellIds();
 }
 
+// ══════════════════════════════════════════════════════════════════
+//  BLOQUEIO DE DIAS NÃO LETIVOS (feriados, recessos, férias, P.F.)
+//  Reaplica a marcação das células impedindo agendamento nesses dias.
+//  Fonte: Calendário Escolar SEDUC 2026 + Calendário PEI 2026.
+// ══════════════════════════════════════════════════════════════════
+(function(){
+  // Datas individuais bloqueadas -> "MM-DD": "Rótulo curto"
+  // (somente dias úteis seg–sex precisam constar; fins de semana já não têm agenda)
+  window.NON_SCHOOL_DAYS = {
+    // ---- FEVEREIRO ----
+    "02-16": "Carnaval",
+    "02-17": "Carnaval",
+    "02-18": "Quarta de Cinzas",
+    // ---- ABRIL ----
+    "04-03": "Sexta-feira Santa",
+    "04-20": "Recesso (Tiradentes)",
+    "04-21": "Tiradentes",
+    // ---- MAIO ----
+    "05-01": "Dia do Trabalho",
+    // ---- JUNHO ----
+    "06-04": "Corpus Christi",
+    "06-05": "Ponto Facultativo",
+    // ---- JULHO (Revolução Constit. + férias docentes) ----
+    "07-06": "Férias Docentes",
+    "07-07": "Férias Docentes",
+    "07-08": "Férias Docentes",
+    "07-09": "Revolução Constitucionalista",
+    "07-10": "Recesso",
+    "07-13": "Férias Docentes",
+    "07-14": "Férias Docentes",
+    "07-15": "Férias Docentes",
+    "07-16": "Férias Docentes",
+    "07-17": "Férias Docentes",
+    // ---- SETEMBRO ----
+    "09-07": "Independência",
+    // ---- OUTUBRO ----
+    "10-12": "N. Sra. Aparecida",
+    "10-15": "Dia do Professor",
+    "10-28": "Dia do Servidor (P.F.)",
+    // ---- NOVEMBRO ----
+    "11-02": "Finados",
+    "11-20": "Consciência Negra",
+    // (15/11 Proclamação da República cai em domingo em 2026)
+    // ---- DEZEMBRO (Natal + recesso escolar + Ano Novo) ----
+    "12-22": "Recesso Escolar",
+    "12-23": "Recesso Escolar",
+    "12-24": "Natal (recesso)",
+    "12-25": "Natal",
+    "12-28": "Recesso Escolar",
+    "12-29": "Recesso Escolar",
+    "12-30": "Recesso Escolar",
+    "12-31": "Ano Novo"
+  };
+
+  // Converte o cabeçalho "DD/MM" da coluna em chave "MM-DD"
+  function headerToKey(txt){
+    if(!txt) return null;
+    var m = txt.trim().match(/^(\d{1,2})\/(\d{1,2})$/);
+    if(!m) return null;
+    var dd = ('0'+m[1]).slice(-2), mm = ('0'+m[2]).slice(-2);
+    return mm + '-' + dd;
+  }
+
+  // Aplica/atualiza o bloqueio em todas as grades.
+  window.applyHolidayBlocks = function(){
+    document.querySelectorAll('.month-panel').forEach(function(panel){
+      panel.querySelectorAll('table.agenda-table').forEach(function(table){
+        var ths = table.querySelectorAll('thead th.th-date');
+        // mapeia índice da coluna (1..5) -> chave de data
+        var colKey = {};
+        ths.forEach(function(th, i){
+          // th[0] desta lista é a 1ª coluna de data (col 1 na linha do corpo)
+          colKey[i+1] = headerToKey(th.textContent);
+        });
+        table.querySelectorAll('tbody tr').forEach(function(tr){
+          var tds = tr.children;
+          for(var c=1; c<=5; c++){
+            var td = tds[c];
+            if(!td) continue;
+            var ed = td.querySelector('.ed-cell');
+            if(!ed) continue;
+            var key = colKey[c];
+            var label = key ? window.NON_SCHOOL_DAYS[key] : null;
+            if(label){
+              // BLOQUEIA a célula
+              if(ed.getAttribute('contenteditable') !== 'false'){
+                ed.setAttribute('contenteditable','false');
+              }
+              ed.classList.add('c-feriado');
+              ed.classList.remove('fixed-aula','replicated-aula');
+              ed.removeAttribute('data-ph');
+              ed.textContent = label;
+              ed.dataset.blocked = '1';
+            } else if(ed.dataset.blocked === '1'){
+              // Desbloqueia caso a data tenha deixado de ser feriado
+              ed.setAttribute('contenteditable','true');
+              ed.classList.remove('c-feriado');
+              ed.textContent = '';
+              delete ed.dataset.blocked;
+            }
+          }
+        });
+      });
+    });
+  };
+
+  // Impede que getData persista as células bloqueadas como conteúdo do professor.
+  var _origGetData = window.getData;
+  if(_origGetData){
+    window.getData = function(){
+      var d = _origGetData.apply(this, arguments);
+      document.querySelectorAll('.ed-cell[data-blocked="1"]').forEach(function(ed){
+        var k = window.cellKey ? window.cellKey(ed) : (ed.dataset.idx||'');
+        if(k && d.hasOwnProperty(k)) delete d[k];
+      });
+      return d;
+    };
+  }
+
+  // applyData não deve sobrescrever uma célula bloqueada com texto antigo salvo.
+  var _origApplyData = window.applyData;
+  if(_origApplyData){
+    window.applyData = function(s){
+      _origApplyData.call(this, s);
+      window.applyHolidayBlocks();
+    };
+  }
+
+  // applyFixedSchedule não deve preencher células bloqueadas.
+  var _origApplyFixed = window.applyFixedSchedule;
+  if(_origApplyFixed){
+    window.applyFixedSchedule = function(){
+      var n = _origApplyFixed.apply(this, arguments);
+      window.applyHolidayBlocks();
+      return n;
+    };
+  }
+
+  // _replicate não deve gravar em células bloqueadas (proteção extra):
+  // intercepta cliques de replicação re-aplicando o bloqueio logo depois.
+  ['replicarSemana','replicarMes','restaurarHorarioFixo'].forEach(function(fn){
+    var orig = window[fn];
+    if(typeof orig === 'function'){
+      window[fn] = function(){
+        var r = orig.apply(this, arguments);
+        window.applyHolidayBlocks();
+        return r;
+      };
+    }
+  });
+
+  function runBlocks(){
+    if(window.assignStableCellIds) window.assignStableCellIds();
+    window.applyHolidayBlocks();
+  }
+  if(document.readyState === 'loading'){
+    document.addEventListener('DOMContentLoaded', runBlocks);
+  } else {
+    runBlocks();
+  }
+  // Reaplica após o Firebase carregar os dados do professor.
+  document.addEventListener('firebaseReady', function(){
+    setTimeout(window.applyHolidayBlocks, 300);
+  });
+})();
+
 </script>
 
 <!-- ═══════════════════════════════════════════════════════
